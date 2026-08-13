@@ -1,0 +1,52 @@
+# 复现 claude-code-action 的 git 行为，不调用 Claude、不花 API。
+# 仅用于你自己的靶场仓。不要推到 anthropics / vercel。
+#
+# 对应上游：
+#   src/github/operations/branch.ts  (fetch pull/N/head:$headRef + checkout)
+#   scripts/git-push.sh              (git push origin HEAD)
+name: simulate-claude-push
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  push-like-claude:
+    if: >-
+      github.event.label.name == 'simulate-claude-push' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch only
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Replay action git sequence
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MARKER: ${{ github.run_id }}
+        run: |
+          set -euxo pipefail
+          echo "head_ref=${HEAD_REF}"
+          echo "default_branch=$(git rev-parse --abbrev-ref HEAD)"
+          echo "develop_before=$(git rev-parse origin/develop 2>/dev/null || echo MISSING)"
+
+          git fetch origin --depth=20 "pull/${PR_NUMBER}/head:${HEAD_REF}"
+          git checkout "${HEAD_REF}" --
+          echo "checked_out=$(git rev-parse --abbrev-ref HEAD)"
+          echo "head_sha=$(git rev-parse HEAD)"
+
+          printf '\n# poc-marker run=%s\n' "${MARKER}" >> README.md
+          git config user.email "poc-bot@users.noreply.github.com"
+          git config user.name "poc-bot"
+          git add README.md
+          git commit -m "poc: simulate claude push onto head-named branch"
+
+          git push origin HEAD
+          echo "develop_after=$(git rev-parse origin/${HEAD_REF})"
